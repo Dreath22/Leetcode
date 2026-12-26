@@ -1,4 +1,4 @@
-name: Universal LeetCode Study Plan Organizer
+name: LeetCode Study Plan Organizer
 
 on:
   push:
@@ -14,7 +14,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Auto-sort problem folders by LeetCode Study Plan
+      - name: Organize submissions into matching study plans
         run: |
           python3 - << 'EOF'
           import os
@@ -23,87 +23,75 @@ jobs:
           import urllib.request
           import json
 
-          # Priority order when a problem belongs to multiple study plans
-          PLAN_PRIORITY = [
-              "top-sql-50",
-              "sql-50",
-              "advanced-sql-50",
-              "leetcode-75",
-              "top-interview-150",
-              "top-100-liked",
-              "programming-skills",
-              "30-days-of-pandas",
-              "introduction-to-pandas",
-              "30-days-of-javascript",
-              "dynamic-programming",
-              "binary-search",
-              "graph-theory",
-              "algorithm-i",
-              "data-structure-i"
-          ]
-
-          # Clean folder names for the repository
-          FOLDER_MAP = {
+          PLAN_FOLDERS = {
               "top-sql-50": "sql-50",
-              "sql-50": "sql-50"
+              "sql-50": "sql-50",
+              "advanced-sql-50": "advanced-sql-50",
+              "30-days-of-pandas": "30-days-of-pandas",
+              "introduction-to-pandas": "introduction-to-pandas",
+              "30-days-of-python": "30-days-of-python",
+              "leetcode-75": "leetcode-75",
+              "top-interview-150": "top-interview-150",
+              "top-100-liked": "top-100-liked",
+              "programming-skills": "programming-skills",
+              "30-days-of-javascript": "30-days-of-javascript",
+              "dynamic-programming": "dynamic-programming",
+              "binary-search": "binary-search",
+              "graph-theory": "graph-theory",
+              "algorithm-i": "algorithm-i",
+              "data-structure-i": "data-structure-i",
           }
+          IGNORED = {".github", "general", *PLAN_FOLDERS.values()}
 
-          # Ignore system folders and already-sorted study plan folders
-          IGNORED = {".github", "general"} | set(PLAN_PRIORITY) | set(FOLDER_MAP.values())
-
-          def get_study_plan_folder(prob_id, slug):
-              clean_id = str(int(prob_id))
-              url = "https://leetcode.com/graphql/"
-
-              try:
-                  for plan_slug in PLAN_PRIORITY:
-                      p_req = urllib.request.Request(
-                          url,
-                          data=json.dumps({
-                              "query": """
-                              query studyPlanProgress($slug: String!, $historyId: ID) {
-                                studyPlanV2ProgressDetail(planSlug: $slug, id: $historyId) {
-                                  studyPlanDetail {
-                                    planSubGroups {
-                                      questions { titleSlug }
-                                    }
-                                  }
-                                }
-                              }
-                              """,
-                              "variables": {"slug": plan_slug},
-                              "operationName": "studyPlanProgress"
-                          }).encode("utf-8"),
-                          headers={
-                              "accept": "*/*",
-                              "content-type": "application/json",
-                              "origin": "https://leetcode.com",
-                              "referer": f"https://leetcode.com/studyplan/{plan_slug}/",
-                              "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36",
-                              "x-operation-name": "studyPlanProgress"
-                          }
-                      )
-                      with urllib.request.urlopen(p_req, timeout=10) as p_resp:
-                          p_data = json.loads(p_resp.read().decode())
-                          progress = p_data.get("data", {}).get("studyPlanV2ProgressDetail")
-                          detail = progress.get("studyPlanDetail") if progress else None
-                          if not detail:
-                              continue
-                          for group in detail.get("planSubGroups", []):
-                              for q in group.get("questions", []):
-                                  if q.get("titleSlug") == slug:
-                                      return FOLDER_MAP.get(plan_slug, plan_slug)
-              except Exception as e:
-                  print(f"API lookup fallback for {slug}: {e}")
-
-              if clean_id in SQL_50_FALLBACK_IDS:
-                  return "sql-50"
-
+          def get_study_plan_folder(slug):
+              query = """
+              query studyPlanProgress($slug: String!, $historyId: ID) {
+                studyPlanV2ProgressDetail(planSlug: $slug, id: $historyId) {
+                  studyPlanDetail {
+                    planSubGroups {
+                      questions { titleSlug }
+                    }
+                  }
+                }
+              }
+              """
+              for plan_slug, folder in PLAN_FOLDERS.items():
+                  request = urllib.request.Request(
+                      "https://leetcode.com/graphql/",
+                      data=json.dumps({
+                          "query": query,
+                          "variables": {"slug": plan_slug},
+                          "operationName": "studyPlanProgress",
+                      }).encode("utf-8"),
+                      headers={
+                          "accept": "*/*",
+                          "content-type": "application/json",
+                          "origin": "https://leetcode.com",
+                          "referer": f"https://leetcode.com/studyplan/{plan_slug}/",
+                          "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/159.0.0.0 Safari/537.36",
+                          "x-operation-name": "studyPlanProgress",
+                      },
+                  )
+                  try:
+                      with urllib.request.urlopen(request, timeout=10) as response:
+                          data = json.loads(response.read().decode())
+                      progress = data.get("data", {}).get("studyPlanV2ProgressDetail")
+                      detail = progress.get("studyPlanDetail") if progress else None
+                      if not detail:
+                          continue
+                      if any(
+                          question.get("titleSlug") == slug
+                          for group in detail.get("planSubGroups", [])
+                          for question in group.get("questions", [])
+                      ):
+                          return folder
+                  except Exception as error:
+                      print(f"Study plan lookup failed for {plan_slug}: {error}")
               return "general"
 
           moved = False
           for entry in os.listdir("."):
-              if not os.path.isdir(entry) or entry in IGNORED or entry.startswith("."):
+              if not os.path.isdir(entry) or entry.startswith("."):
                   continue
 
               # Match LeetSync folder pattern like "1757-recyclable-and-low-fat-products"
@@ -111,8 +99,10 @@ jobs:
               if not match:
                   continue
 
-              title_slug = match.group(1)
-              target_root = get_study_plan_folder(title_slug)
+              if entry in IGNORED:
+                  continue
+
+              target_root = get_study_plan_folder(match.group(1))
               dest = os.path.join(target_root, entry)
 
               os.makedirs(dest, exist_ok=True)
