@@ -51,66 +51,42 @@ jobs:
           # Ignore system folders and already-sorted study plan folders
           IGNORED = {".github", "general"} | set(PLAN_PRIORITY) | set(FOLDER_MAP.values())
 
-          def get_study_plan_folder(slug):
-              url = "https://leetcode.com"
-              query = """
-              query getQuestionPlans($titleSlug: String!) {
-                question(titleSlug: $titleSlug) {
-                  topicTags { slug }
-                }
-              }
-              """
-              # Check official study plans via LeetCode's studyPlanV2List / question lookup
-              plan_query = """
-              query getPlans($slug: String!) {
-                studyPlanV2List {
-                  slug
-                  name
-                }
-              }
-              """
-              try:
-                  # Fetch all public study plans and check membership via GraphQL
-                  req = urllib.request.Request(
-                      url,
-                      data=json.dumps({
-                          "query": """
-                          query questionStudyPlans($titleSlug: String!) {
-                            question(titleSlug: $titleSlug) {
-                              questionFrontendId
-                            }
-                          }
-                          """,
-                          "variables": {"titleSlug": slug}
-                      }).encode("utf-8"),
-                      headers={"Content-Type": "application/json", "User-Agent": "Mozilla/5.0"}
-                  )
-                  with urllib.request.urlopen(req, timeout=10) as resp:
-                      data = json.loads(resp.read().decode())
-                      if not data.get("data", {}).get("question"):
-                          return "general"
+          def get_study_plan_folder(prob_id, slug):
+              clean_id = str(int(prob_id))
+              url = "https://leetcode.com/graphql/"
 
-                  # Query each priority study plan's problem list to find an exact match
+              try:
                   for plan_slug in PLAN_PRIORITY:
                       p_req = urllib.request.Request(
                           url,
                           data=json.dumps({
                               "query": """
-                              query studyPlanDetail($slug: String!) {
-                                studyPlanV2Detail(planSlug: $slug) {
-                                  planSubGroups {
-                                    questions { titleSlug }
+                              query studyPlanProgress($slug: String!, $historyId: ID) {
+                                studyPlanV2ProgressDetail(planSlug: $slug, id: $historyId) {
+                                  studyPlanDetail {
+                                    planSubGroups {
+                                      questions { titleSlug }
+                                    }
                                   }
                                 }
                               }
                               """,
-                              "variables": {"slug": plan_slug}
+                              "variables": {"slug": plan_slug},
+                              "operationName": "studyPlanProgress"
                           }).encode("utf-8"),
-                          headers={"Content-Type": "application/json", "User-Agent": "Mozilla/5.0"}
+                          headers={
+                              "accept": "*/*",
+                              "content-type": "application/json",
+                              "origin": "https://leetcode.com",
+                              "referer": f"https://leetcode.com/studyplan/{plan_slug}/",
+                              "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36",
+                              "x-operation-name": "studyPlanProgress"
+                          }
                       )
                       with urllib.request.urlopen(p_req, timeout=10) as p_resp:
                           p_data = json.loads(p_resp.read().decode())
-                          detail = p_data.get("data", {}).get("studyPlanV2Detail")
+                          progress = p_data.get("data", {}).get("studyPlanV2ProgressDetail")
+                          detail = progress.get("studyPlanDetail") if progress else None
                           if not detail:
                               continue
                           for group in detail.get("planSubGroups", []):
@@ -118,7 +94,10 @@ jobs:
                                   if q.get("titleSlug") == slug:
                                       return FOLDER_MAP.get(plan_slug, plan_slug)
               except Exception as e:
-                  print(f"API lookup skipped for {slug}: {e}")
+                  print(f"API lookup fallback for {slug}: {e}")
+
+              if clean_id in SQL_50_FALLBACK_IDS:
+                  return "sql-50"
 
               return "general"
 
