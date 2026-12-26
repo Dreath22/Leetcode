@@ -1,0 +1,166 @@
+name: Universal LeetCode Study Plan Organizer
+
+on:
+  push:
+    branches: [ main, master ]
+
+permissions:
+  contents: write
+
+jobs:
+  organize:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Auto-sort problem folders by LeetCode Study Plan
+        run: |
+          python3 - << 'EOF'
+          import os
+          import re
+          import shutil
+          import urllib.request
+          import json
+
+          # Priority order when a problem belongs to multiple study plans
+          PLAN_PRIORITY = [
+              "top-sql-50",
+              "sql-50",
+              "advanced-sql-50",
+              "leetcode-75",
+              "top-interview-150",
+              "top-100-liked",
+              "programming-skills",
+              "30-days-of-pandas",
+              "introduction-to-pandas",
+              "30-days-of-javascript",
+              "dynamic-programming",
+              "binary-search",
+              "graph-theory",
+              "algorithm-i",
+              "data-structure-i"
+          ]
+
+          # Clean folder names for the repository
+          FOLDER_MAP = {
+              "top-sql-50": "sql-50",
+              "sql-50": "sql-50"
+          }
+
+          # Ignore system folders and already-sorted study plan folders
+          IGNORED = {".github", "general"} | set(PLAN_PRIORITY) | set(FOLDER_MAP.values())
+
+          def get_study_plan_folder(slug):
+              url = "https://leetcode.com"
+              query = """
+              query getQuestionPlans($titleSlug: String!) {
+                question(titleSlug: $titleSlug) {
+                  topicTags { slug }
+                }
+              }
+              """
+              # Check official study plans via LeetCode's studyPlanV2List / question lookup
+              plan_query = """
+              query getPlans($slug: String!) {
+                studyPlanV2List {
+                  slug
+                  name
+                }
+              }
+              """
+              try:
+                  # Fetch all public study plans and check membership via GraphQL
+                  req = urllib.request.Request(
+                      url,
+                      data=json.dumps({
+                          "query": """
+                          query questionStudyPlans($titleSlug: String!) {
+                            question(titleSlug: $titleSlug) {
+                              questionFrontendId
+                            }
+                          }
+                          """,
+                          "variables": {"titleSlug": slug}
+                      }).encode("utf-8"),
+                      headers={"Content-Type": "application/json", "User-Agent": "Mozilla/5.0"}
+                  )
+                  with urllib.request.urlopen(req, timeout=10) as resp:
+                      data = json.loads(resp.read().decode())
+                      if not data.get("data", {}).get("question"):
+                          return "general"
+
+                  # Query each priority study plan's problem list to find an exact match
+                  for plan_slug in PLAN_PRIORITY:
+                      p_req = urllib.request.Request(
+                          url,
+                          data=json.dumps({
+                              "query": """
+                              query studyPlanDetail($slug: String!) {
+                                studyPlanV2Detail(planSlug: $slug) {
+                                  planSubGroups {
+                                    questions { titleSlug }
+                                  }
+                                }
+                              }
+                              """,
+                              "variables": {"slug": plan_slug}
+                          }).encode("utf-8"),
+                          headers={"Content-Type": "application/json", "User-Agent": "Mozilla/5.0"}
+                      )
+                      with urllib.request.urlopen(p_req, timeout=10) as p_resp:
+                          p_data = json.loads(p_resp.read().decode())
+                          detail = p_data.get("data", {}).get("studyPlanV2Detail")
+                          if not detail:
+                              continue
+                          for group in detail.get("planSubGroups", []):
+                              for q in group.get("questions", []):
+                                  if q.get("titleSlug") == slug:
+                                      return FOLDER_MAP.get(plan_slug, plan_slug)
+              except Exception as e:
+                  print(f"API lookup skipped for {slug}: {e}")
+
+              return "general"
+
+          moved = False
+          for entry in os.listdir("."):
+              if not os.path.isdir(entry) or entry in IGNORED or entry.startswith("."):
+                  continue
+
+              # Match LeetSync folder pattern like "1757-recyclable-and-low-fat-products"
+              match = re.match(r"^\d+-(.+)$", entry)
+              if not match:
+                  continue
+
+              title_slug = match.group(1)
+              target_root = get_study_plan_folder(title_slug)
+              dest = os.path.join(target_root, entry)
+
+              os.makedirs(dest, exist_ok=True)
+              for item in os.listdir(entry):
+                  s = os.path.join(entry, item)
+                  d = os.path.join(dest, item)
+                  if os.path.isdir(s):
+                      shutil.copytree(s, d, dirs_exist_ok=True)
+                  else:
+                      shutil.copy2(s, d)
+              shutil.rmtree(entry)
+              print(f"Moved {entry} -> {dest}")
+              moved = True
+
+          with open("moved_flag.txt", "w") as f:
+              f.write("true" if moved else "false")
+          EOF
+
+      - name: Commit and push organized folders
+        run: |
+          if [ "$(cat moved_flag.txt)" = "true" ]; then
+            rm -f moved_flag.txt
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@https://github.com"
+            git add .
+            git commit -m "chore: organize LeetCode solutions into study plan folders"
+            git push
+          else
+            rm -f moved_flag.txt
+          fi
