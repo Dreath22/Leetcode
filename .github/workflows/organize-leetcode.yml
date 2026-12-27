@@ -14,108 +14,68 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Organize submissions into matching study plans
+      - name: Organize submissions using study_plans.json
         run: |
           python3 - << 'EOF'
+          import json
           import os
           import re
           import shutil
-          import urllib.request
-          import json
 
-          PLAN_FOLDERS = {
-              "top-sql-50": "sql-50",
-              "sql-50": "sql-50",
-              "advanced-sql-50": "advanced-sql-50",
-              "30-days-of-pandas": "30-days-of-pandas",
-              "introduction-to-pandas": "introduction-to-pandas",
-              "30-days-of-python": "30-days-of-python",
-              "leetcode-75": "leetcode-75",
-              "top-interview-150": "top-interview-150",
-              "top-100-liked": "top-100-liked",
-              "programming-skills": "programming-skills",
-              "30-days-of-javascript": "30-days-of-javascript",
-              "dynamic-programming": "dynamic-programming",
-              "binary-search": "binary-search",
-              "graph-theory": "graph-theory",
-              "algorithm-i": "algorithm-i",
-              "data-structure-i": "data-structure-i",
-          }
-          IGNORED = {".github", "general", *PLAN_FOLDERS.values()}
+          with open(".github/workflows/study_plans.json", "r", encoding="utf-8") as f:
+              STUDY_PLANS = json.load(f)
+
+          IGNORED = {".github", "general", *STUDY_PLANS.keys()}
 
           def get_study_plan_folder(slug):
-              query = """
-              query studyPlanProgress($slug: String!, $historyId: ID) {
-                studyPlanV2ProgressDetail(planSlug: $slug, id: $historyId) {
-                  studyPlanDetail {
-                    planSubGroups {
-                      questions { titleSlug }
-                    }
-                  }
-                }
-              }
-              """
-              for plan_slug, folder in PLAN_FOLDERS.items():
-                  request = urllib.request.Request(
-                      "https://leetcode.com/graphql/",
-                      data=json.dumps({
-                          "query": query,
-                          "variables": {"slug": plan_slug},
-                          "operationName": "studyPlanProgress",
-                      }).encode("utf-8"),
-                      headers={
-                          "accept": "*/*",
-                          "content-type": "application/json",
-                          "origin": "https://leetcode.com",
-                          "referer": f"https://leetcode.com/studyplan/{plan_slug}/",
-                          "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/159.0.0.0 Safari/537.36",
-                          "x-operation-name": "studyPlanProgress",
-                      },
-                  )
-                  try:
-                      with urllib.request.urlopen(request, timeout=10) as response:
-                          data = json.loads(response.read().decode())
-                      progress = data.get("data", {}).get("studyPlanV2ProgressDetail")
-                      detail = progress.get("studyPlanDetail") if progress else None
-                      if not detail:
-                          continue
-                      if any(
-                          question.get("titleSlug") == slug
-                          for group in detail.get("planSubGroups", [])
-                          for question in group.get("questions", [])
-                      ):
-                          return folder
-                  except Exception as error:
-                      print(f"Study plan lookup failed for {plan_slug}: {error}")
+              for folder, slugs in STUDY_PLANS.items():
+                  if slug in slugs:
+                      return folder
               return "general"
 
-          moved = False
-          for entry in os.listdir("."):
-              if not os.path.isdir(entry) or entry.startswith("."):
-                  continue
-
-              # Match LeetSync folder pattern like "1757-recyclable-and-low-fat-products"
-              match = re.match(r"^\d+-(.+)$", entry)
-              if not match:
-                  continue
-
-              if entry in IGNORED:
-                  continue
-
-              target_root = get_study_plan_folder(match.group(1))
-              dest = os.path.join(target_root, entry)
-
+          def move_folder(src_path, folder_name, target_root):
+              dest = os.path.join(target_root, folder_name)
+              if os.path.abspath(src_path) == os.path.abspath(dest):
+                  return False
               os.makedirs(dest, exist_ok=True)
-              for item in os.listdir(entry):
-                  s = os.path.join(entry, item)
+              for item in os.listdir(src_path):
+                  s = os.path.join(src_path, item)
                   d = os.path.join(dest, item)
                   if os.path.isdir(s):
                       shutil.copytree(s, d, dirs_exist_ok=True)
                   else:
                       shutil.copy2(s, d)
-              shutil.rmtree(entry)
-              print(f"Moved {entry} -> {dest}")
-              moved = True
+              shutil.rmtree(src_path)
+              print(f"Moved {src_path} -> {dest}")
+              return True
+
+          moved = False
+
+          # 1. Organize new submissions in the root directory
+          for entry in os.listdir("."):
+              if not os.path.isdir(entry) or entry.startswith(".") or entry in IGNORED:
+                  continue
+              match = re.match(r"^\d+-(.+)$", entry)
+              if match:
+                  target = get_study_plan_folder(match.group(1))
+                  if move_folder(entry, entry, target):
+                      moved = True
+
+          # 2. Re-scan general/ to move newly matched problems out of general
+          if os.path.isdir("general"):
+              for entry in os.listdir("general"):
+                  src = os.path.join("general", entry)
+                  if not os.path.isdir(src):
+                      continue
+                  match = re.match(r"^\d+-(.+)$", entry)
+                  if match:
+                      target = get_study_plan_folder(match.group(1))
+                      if target != "general" and move_folder(src, entry, target):
+                          moved = True
+
+              # Remove general/ if it is now completely empty
+              if not os.listdir("general"):
+                  os.rmdir("general")
 
           with open("moved_flag.txt", "w") as f:
               f.write("true" if moved else "false")
@@ -128,7 +88,7 @@ jobs:
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@https://github.com"
             git add .
-            git commit -m "chore: organize LeetCode solutions into study plan folders"
+            git commit -m "chore: organize LeetCode solutions into study plan folders [skip ci]"
             git push
           else
             rm -f moved_flag.txt
