@@ -3,6 +3,11 @@ name: LeetCode Study Plan Organizer
 on:
   push:
     branches: [ main, master ]
+  workflow_dispatch:
+
+concurrency:
+  group: leetcode-organizer-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -23,7 +28,16 @@ jobs:
           import shutil
 
           with open(".github/workflows/study_plans.json", "r", encoding="utf-8") as f:
-              STUDY_PLANS = json.load(f)
+              RAW_PLANS = json.load(f)
+
+          def to_slug(text):
+              # Converts titles like "Friend Requests II: Who Has the Most Friends" -> "friend-requests-ii-who-has-the-most-friends"
+              return re.sub(r"[^a-z0-9]+", "-", text.strip().lower()).strip("-")
+
+          STUDY_PLANS = {
+              folder: {to_slug(item) for item in items}
+              for folder, items in RAW_PLANS.items()
+          }
 
           IGNORED = {".github", "general", *STUDY_PLANS.keys()}
 
@@ -86,7 +100,7 @@ jobs:
           if [ "$(cat moved_flag.txt)" = "true" ]; then
             rm -f moved_flag.txt
             git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@https://github.com"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git add .
             git commit -m "chore: organize LeetCode solutions into study plan folders [skip ci]"
             git push
